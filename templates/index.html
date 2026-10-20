@@ -1,0 +1,131 @@
+
+{% extends "base.html" %}
+{% block title %}DocFlow — реестр договоров{% endblock %}
+
+{% block content %}
+<section class="dashboard-heading">
+    <div>
+        <div class="eyebrow">Рабочее пространство</div>
+        <h1>Документы под контролем</h1>
+        <p class="subtitle">Загружайте договоры, проверяйте реквизиты и находите документы.</p>
+    </div>
+</section>
+
+<section class="overview-grid">
+    <div class="overview-main card" id="upload">
+        <div class="section-header">
+            <div>
+                <span class="section-kicker">Новый документ</span>
+                <h2>Загрузить договор</h2>
+                <p>PDF или DOCX до 20 МБ. Реквизиты будут извлечены автоматически.</p>
+            </div>
+        </div>
+
+
+
+<form class="upload-zone" action="/upload" method="post"
+      enctype="multipart/form-data" id="uploadForm">
+    <input id="fileInput" type="file" name="file"
+           accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+           required hidden>
+
+    <div class="upload-icon" aria-hidden="true">↑</div>
+    <div>
+        <h3>Перетащите файл сюда</h3>
+        <p>или выберите его на компьютере</p>
+    </div>
+
+    <button class="primary-btn" type="button" id="chooseFileBtn">
+        Выбрать файл
+    </button>
+
+    <div class="selected-file" id="selectedFile"></div>
+
+
+<button class="submit-upload" type="submit" id="uploadBtn">
+    <span id="uploadBtnText">Загрузить выбранный файл →</span>
+    <span id="uploadSpinner" class="upload-spinner" hidden></span>
+</button>
+
+<div id="uploadLoading" class="upload-loading" hidden>
+    <div class="loading-heading">
+        <span class="loading-pulse"></span>
+        <span id="uploadLoadingText">Подготавливаем документ…</span>
+    </div>
+
+    <div class="loading-track">
+        <div class="loading-track-bar"></div>
+    </div>
+
+    <p>Извлекаем текст и распознаём реквизиты. Это может занять некоторое время.</p>
+</div>
+
+</form>
+
+
+
+        {% if error %}
+        <div class="alert error-box">{{ error }}</div>
+        {% endif %}
+    </div>
+
+    <aside class="overview-side">
+        <div class="metric-card card">
+            <span class="metric-label">Всего документов</span>
+            <strong>{{ stats.total }}</strong>
+            <span class="metric-note">в реестре</span>
+        </div>
+        <div class="metric-card card">
+            <span class="metric-label">С заполненными полями</span>
+            <strong>{{ stats.processed }}</strong>
+            <span class="metric-note">готовы к проверке</span>
+        </div>
+        <div class="metric-card card">
+            <span class="metric-label">Проверено вручную</span>
+            <strong>{{ stats.checked }}</strong>
+            <span class="metric-note">подтверждённые записи</span>
+        </div>
+    </aside>
+</section>
+
+<section class="content-card card">
+    <div class="section-header">
+        <div>
+            <span class="section-kicker">Недавняя активность</span>
+            <h2>Последние документы</h2>
+        </div>
+        <a href="/documents" class="secondary-btn">Открыть реестр →</a>
+    </div>
+
+    {% if contracts %}
+    <div class="table-wrap">
+        <table class="registry-table">
+            <thead>
+            <tr>
+                <th>Документ</th><th>№ договора</th><th>Дата</th>
+                <th>Стороны</th><th>Сумма</th><th></th>
+            </tr>
+            </thead>
+            <tbody>
+            {% for contract in contracts %}
+            <tr class="clickable-row" data-href="/document/{{ contract.id }}">
+                <td>{{ contract.filename }}</td>
+                <td>{{ contract.number or '—' }}</td>
+                <td>{{ contract.contract_date or '—' }}</td>
+                <td>{{ contract.customer or '—' }} → {{ contract.contractor or '—' }}</td>
+                <td>{{ contract.amount or '—' }}</td>
+                <td>›</td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty-state">
+        <h3>Реестр пока пуст</h3>
+        <p>После загрузки первый договор появится здесь.</p>
+    </div>
+    {% endif %}
+</section>
+{% endblock %}
+

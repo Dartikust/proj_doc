@@ -1,0 +1,91 @@
+
+{% extends "base.html" %}
+{% block title %}{{ contract.filename }} — DocFlow{% endblock %}
+
+{% block content %}
+<section class="document-heading">
+    <a class="back-link" href="/documents">← Реестр документов</a>
+    <h1>{{ contract.number or contract.filename }}</h1>
+    <p>{{ contract.filename }} · загружен {{ contract.created_at or '—' }}</p>
+    <p class="status-pill">{{ contract.status }}</p>
+</section>
+
+<div class="document-grid">
+    <section class="card document-preview">
+        <h2>Текст документа</h2>
+        {% if contract.raw_text %}
+        <pre class="raw-text">{{ contract.raw_text }}</pre>
+        {% else %}
+        <p>Текст не удалось извлечь. Если PDF — это скан, потребуется OCR.</p>
+        {% endif %}
+        <a class="secondary-btn" href="/document/{{ contract.id }}/file">Скачать исходный файл</a>
+    </section>
+
+    <section class="card details-panel">
+        <h2>Реквизиты договора</h2>
+        <p>Проверьте результат распознавания. Поля можно отредактировать вручную.</p>
+
+       <form action="/document/{{ contract.id }}/edit" method="post" class="details-form" id="detailsForm">
+            <label>
+                <span>Номер договора</span>
+                <input name="number" value="{{ contract.number or '' }}" placeholder="Например, 128/26">
+            </label>
+
+            <label>
+                <span>Дата заключения</span>
+                <input type="date" name="contract_date" value="{{ contract.contract_date_iso or '' }}">
+            </label>
+
+            <label>
+                <span>Заказчик</span>
+                <input name="customer" value="{{ contract.customer or '' }}">
+            </label>
+
+            <label>
+                <span>Исполнитель</span>
+                <input name="contractor" value="{{ contract.contractor or '' }}">
+            </label>
+
+            <label>
+                <span>Сумма договора</span>
+                <input name="amount" inputmode="decimal" value="{{ contract.amount or '' }}" placeholder="150000">
+            </label>
+
+            <button class="primary-btn full-width" type="submit">Сохранить изменения</button>
+        </form>
+
+        <form action="/document/{{ contract.id }}/delete" method="post"
+              onsubmit="return confirm('Удалить документ без возможности восстановления?')">
+            <button class="danger-link" type="submit">Удалить документ</button>
+        </form>
+    </section>
+</div>
+
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+    const form = document.getElementById("detailsForm");
+    if (!form) return;
+
+    const fields = form.querySelectorAll(
+        'input[name="number"], input[name="contract_date"], ' +
+        'input[name="customer"], input[name="contractor"], input[name="amount"]'
+    );
+
+    function updateField(field) {
+        const empty = !field.value.trim();
+        field.classList.toggle("field-empty", empty);
+        field.setAttribute("aria-invalid", empty ? "true" : "false");
+    }
+
+    fields.forEach(function (field) {
+        updateField(field);
+        field.addEventListener("input", function () {
+            updateField(field);
+        });
+        field.addEventListener("change", function () {
+            updateField(field);
+        });
+    });
+});
+</script>
+{% endblock %}

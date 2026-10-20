@@ -1,0 +1,217 @@
+
+import json
+import logging
+import os
+import re
+from pathlib import Path
+
+import requests
+from docx import Document
+from pypdf import PdfReader
+
+logger = logging.getLogger(__name__)
+
+
+def extract_text_from_pdf(file_path: Path) -> str:
+    """Извлекает текст из обычного текстового PDF."""
+    reader = PdfReader(str(file_path))
+    pages = []
+
+    for page in reader.pages:
+        pages.append(page.extract_text() or "")
+
+    return "\n".join(pages).strip()
+
+
+def extract_text_from_docx(file_path: Path) -> str:
+    """Извлекает текст из абзацев и таблиц DOCX."""
+    document = Document(str(file_path))
+    parts = []
+
+    for paragraph in document.paragraphs:
+        if paragraph.text.strip():
+            parts.append(paragraph.text.strip())
+
+    for table in document.tables:
+        for row in table.rows:
+            cells = [
+                cell.text.strip().replace("\n", " ")
+                for cell in row.cells
+            ]
+            parts.append(" | ".join(cells))
+
+    return "\n".join(parts).strip()
+
+
+def _parse_json_response(content: str) -> dict:
+    """Принимает JSON и JSON, обёрнутый в Markdown."""
+    content = content.strip()
+    content = re.sub(r"^```(?:json)?\s*", "", content, flags=re.IGNORECASE)
+    content = re.sub(r"\s*```$", "", content)
+
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", content, flags=re.DOTALL)
+        if not match:
+            raise ValueError(
+                f"Модель не вернула корректный JSON: {content[:500]}"
+            )
+        data = json.loads(match.group(0))
+
+    if not isinstance(data, dict):
+        raise ValueError("Ответ модели должен быть JSON-объектом")
+
+    return data
+
+
+def _normalize_amount(value):
+    if value is None or value == "":
+        return None
+
+    if isinstance(value, (int, float)):
+        return float(value)
+
+    text = str(value).strip()
+    text = text.replace("\u00a0", "").replace(" ", "")
+    text = re.sub(r"[^\d,.\-]", "", text)
+
+    if not text:
+        return None
+
+    if "," in text and "." in text:
+        if text.rfind(",") > text.rfind("."):
+            text = text.replace(".", "").replace(",", ".")
+        else:
+            text = text.replace(",", "")
+    elif "," in text:
+        parts = text.split(",")
+        if len(parts) == 2 and len(parts[1]) <= 2:
+            text = text.replace(",", ".")
+        else:
+            text = text.replace(",", "")
+    elif text.count(".") > 1:
+        text = text.replace(".", "")
+
+    try:
+        return float(text)
+    except ValueError:
+        logger.warning("Не удалось преобразовать сумму: %r", value)
+        return None
+
+
+def extract_contract_fields(raw_text: str) -> dict:
+    """Извлекает реквизиты через модель Qwen в Open WebUI."""
+    base_url = os.environ.get("OPENWEBUI_BASE_URL", "").strip().rstrip("/")
+    api_key = os.environ.get("OPENWEBUI_API_KEY", "").strip()
+
+    if not base_url:
+        raise RuntimeError("Не задана переменная OPENWEBUI_BASE_URL")
+    if not api_key:
+        raise RuntimeError("Не задана переменная OPENWEBUI_API_KEY")
+
+    prompt = """
+Ты извлекаешь реквизиты из русского юридического документа.
+Верни только один корректный JSON-объект без Markdown и пояснений.
+
+Обязательные ключи:
+number, date, customer, contractor, amount.
+
+number: номер договора или регистрационный индекс, строка либо null.
+date: дата заключения договора в формате ДД.ММ.ГГГГ либо null.
+customer: полное название заказчика либо null.
+contractor: полное название исполнителя, подрядчика или поставщика либо null.
+amount: общая сумма договора числом без валюты и пробелов либо null.
+
+Правила:
+- Определи стороны по смыслу документа, а не только по порядку упоминания.
+- Не путай номер договора с номером счёта или приложения.
+- Если дата написана словами, преобразуй её в календарную дату.
+- Не путай дату заключения с датами платежей и сроками исполнения.
+- Ищи итоговую сумму договора, включая НДС, если итог указан в документе.
+- Не придумывай значения. Если реквизит нельзя определить, верни null.
+- Сохраняй полные юридические названия организаций.
+"""
+
+    response = requests.post(
+        f"{base_url}/api/chat/completions",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "model": "Qwen3.8-27B",
+            "temperature": 0,
+            "messages": [
+                {"role": "system", "content": prompt},
+                {
+                    "role": "user",
+                    "content": "Текст договора:\n" + raw_text[:24000],
+                },
+            ],
+        },
+        timeout=180,
+    )
+    response.raise_for_status()
+
+    result = response.json()
+    try:
+        content = result["choices"][0]["message"]["content"]
+        print("\n========== ОТВЕТ QWEN ==========")
+        print(content)
+        print("========== КОНЕЦ ОТВЕТА ==========\n")
+    except (KeyError, IndexError, TypeError) as exc:
+        raise ValueError(
+            f"Неожиданный ответ Open WebUI: {str(result)[:1000]}"
+        ) from exc
+
+    data = _parse_json_response(content)
+
+    number = data.get("number")
+    date = data.get("date")
+    customer = data.get("customer")
+    contractor = data.get("contractor")
+    amount = _normalize_amount(data.get("amount"))
+
+    return {
+        "number": str(number).strip() if number is not None else None,
+        "date": str(date).strip() if date is not None else None,
+        "customer": str(customer).strip() if customer is not None else None,
+        "contractor": str(contractor).strip() if contractor is not None else None,
+        "amount": amount,
+    }
+
+
+def parse_contract(file_path: Path) -> dict:
+    """Извлекает текст и реквизиты договора."""
+    suffix = file_path.suffix.lower()
+
+    if suffix == ".pdf":
+        raw_text = extract_text_from_pdf(file_path)
+    elif suffix == ".docx":
+        raw_text = extract_text_from_docx(file_path)
+    else:
+        raise ValueError(f"Неподдерживаемый формат файла: {suffix}")
+
+    raw_text = (raw_text or "").strip()
+
+    if not raw_text:
+        return {
+            "number": None,
+            "date": None,
+            "customer": None,
+            "contractor": None,
+            "amount": None,
+            "raw_text": None,
+            "status": "Текст не найден",
+        }
+
+    fields = extract_contract_fields(raw_text)
+
+    return {
+        **fields,
+        "raw_text": raw_text,
+        "status": "Ожидает обработки",
+    }
+
+

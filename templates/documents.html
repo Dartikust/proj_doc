@@ -1,0 +1,218 @@
+
+{% extends "base.html" %}
+{% block title %}Документы — DocFlow{% endblock %}
+
+{% macro sort_header(key, label) %}
+{% set is_active = filters.sort == key %}
+{% set next_order = 'asc' if (not is_active or filters.order == 'desc') else 'desc' %}
+<a href="{{ documents_url(sort=key, order=next_order, page=1) }}">
+    {{ label }} {% if is_active %}{{ '↑' if filters.order == 'asc' else '↓' }}{% else %}↕{% endif %}
+</a>
+{% endmacro %}
+
+{% block content %}
+<section class="page-heading">
+    <div class="eyebrow">Реестр</div>
+    <h1>Документы ({{ total }})</h1>
+    <p class="subtitle">Поиск по реквизитам и содержимому договоров.</p>
+</section>
+
+
+<section class="filters-card card">
+    <form action="/documents" method="get" class="filters-form">
+
+        <!-- Строка поиска -->
+        <div class="search-row">
+            <div class="search-field">
+                <span class="search-icon">⌕</span>
+                <input
+                    type="search"
+                    name="q"
+                    value="{{ filters.q }}"
+                    placeholder="Номер, заказчик, исполнитель, файл или текст"
+                >
+            </div>
+
+            <button class="filter-submit" type="submit">
+                Применить
+            </button>
+
+            <a class="reset-link" href="/documents">
+                Сбросить
+            </a>
+        </div>
+
+        <!-- Компактные фильтры -->
+        <div class="filter-grid compact-filters">
+
+            <div class="filter-group">
+                <span class="filter-group-title">Тип поиска</span>
+                <label class="filter-field">
+                    <select name="mode">
+                        <option value="keyword"
+                            {% if filters.mode == 'keyword' %}selected{% endif %}>
+                            По реквизитам
+                        </option>
+                        <option value="semantic"
+                            {% if filters.mode == 'semantic' %}selected{% endif %}>
+                            По смыслу текста
+                        </option>
+                    </select>
+                </label>
+            </div>
+
+            <div class="filter-group">
+                <span class="filter-group-title">Дата договора</span>
+                <div class="filter-pair">
+                    <label class="filter-field">
+                        <span>С</span>
+                        <input type="date" name="date_from"
+                               value="{{ filters.date_from }}">
+                    </label>
+                    <label class="filter-field">
+                        <span>По</span>
+                        <input type="date" name="date_to"
+                               value="{{ filters.date_to }}">
+                    </label>
+                </div>
+            </div>
+
+            <div class="filter-group">
+                <span class="filter-group-title">Сумма договора</span>
+                <div class="filter-pair">
+                    <label class="filter-field">
+                        <span>От</span>
+                        <input name="amount_min"
+                               value="{{ filters.amount_min }}"
+                               inputmode="decimal"
+                               placeholder="0">
+                    </label>
+                    <label class="filter-field">
+                        <span>До</span>
+                        <input name="amount_max"
+                               value="{{ filters.amount_max }}"
+                               inputmode="decimal"
+                               placeholder="Без лимита">
+                    </label>
+                </div>
+            </div>
+
+            <div class="filter-group">
+                <span class="filter-group-title">Статус</span>
+                <label class="filter-field">
+                    <select name="status">
+                        <option value="">Все статусы</option>
+                        {% for item in options.statuses %}
+                        <option value="{{ item }}"
+                            {% if filters.status == item %}selected{% endif %}>
+                            {{ item }}
+                        </option>
+                        {% endfor %}
+                    </select>
+                </label>
+            </div>
+
+            <div class="filter-group">
+                <span class="filter-group-title">Сортировка</span>
+                <label class="filter-field">
+                    <select name="sort">
+                        {% for value, label in sort_labels.items() %}
+                        <option value="{{ value }}"
+                            {% if filters.sort == value %}selected{% endif %}>
+                            {{ label }}
+                        </option>
+                        {% endfor %}
+                    </select>
+                </label>
+            </div>
+
+            <div class="filter-group">
+                <span class="filter-group-title">Порядок</span>
+                <label class="filter-field">
+                    <select name="order">
+                        <option value="desc"
+                            {% if filters.order == 'desc' %}selected{% endif %}>
+                            По убыванию
+                        </option>
+                        <option value="asc"
+                            {% if filters.order == 'asc' %}selected{% endif %}>
+                            По возрастанию
+                        </option>
+                    </select>
+                </label>
+            </div>
+
+        </div>
+    <script>
+    document.addEventListener("DOMContentLoaded", function () {
+        const form = document.querySelector(".filters-form");
+        if (!form) return;
+
+        const sortSelect = form.querySelector('select[name="sort"]');
+        const orderSelect = form.querySelector('select[name="order"]');
+        const modeSelect = form.querySelector('select[name="mode"]');
+        const statusSelect = form.querySelector('select[name="status"]');
+        [sortSelect, orderSelect, modeSelect, statusSelect].forEach(function (select) {
+            if (!select) return;
+            select.addEventListener("change", function () {
+                form.requestSubmit();
+            });
+        });
+    });
+    </script>
+    </form>
+</section>
+
+<section class="card registry-card">
+    {% if contracts %}
+    <div class="table-wrap">
+        <table class="registry-table">
+            <thead>
+            <tr>
+                <th>{{ sort_header('filename', 'Документ') }}</th>
+                <th>{{ sort_header('number', '№ договора') }}</th>
+                <th>{{ sort_header('date', 'Дата') }}</th>
+                <th>Заказчик</th>
+                <th>Исполнитель</th>
+                <th>{{ sort_header('amount', 'Сумма') }}</th>
+                <th>Статус</th>
+            </tr>
+            </thead>
+            <tbody>
+            {% for contract in contracts %}
+            <tr class="clickable-row" data-href="/document/{{ contract.id }}" tabindex="0">
+                <td>{{ contract.filename }}</td>
+                <td>{{ contract.number or '—' }}</td>
+                <td>{{ contract.contract_date or '—' }}</td>
+                <td>{{ contract.customer or '—' }}</td>
+                <td>{{ contract.contractor or '—' }}</td>
+                <td>{{ contract.amount or '—' }}</td>
+                <td>{{ contract.status }}</td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    {% if total_pages > 1 %}
+    <nav class="pagination" aria-label="Страницы">
+        {% if page > 1 %}
+        <a class="secondary-btn" href="{{ documents_url(page=page-1) }}">← Назад</a>
+        {% endif %}
+        <span>Страница {{ page }} из {{ total_pages }}</span>
+        {% if page < total_pages %}
+        <a class="secondary-btn" href="{{ documents_url(page=page+1) }}">Вперёд →</a>
+        {% endif %}
+    </nav>
+    {% endif %}
+
+    {% else %}
+    <div class="empty-state">
+        <h3>Документы не найдены</h3>
+        <p>Измени условия поиска или сбрось фильтры.</p>
+        <a class="secondary-btn" href="/documents">Сбросить фильтры</a>
+    </div>
+    {% endif %}
+</section>
+{% endblock %}
+
