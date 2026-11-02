@@ -1,45 +1,57 @@
 
 {% extends "base.html" %}
+{% from 'ui.html' import icon, file_label, money, date, dot_number %}
 {% block title %}DocFlow — реестр договоров{% endblock %}
 
 {% block content %}
 <section class="dashboard-heading">
     <div>
-        <div class="eyebrow">Рабочее пространство</div>
-        <h1>Документы под контролем</h1>
+        <h1>Рабочий обзор</h1>
         <p class="subtitle">Загружайте договоры, проверяйте реквизиты и находите документы.</p>
     </div>
 </section>
 
 <section class="overview-grid">
-    <div class="overview-main card" id="upload">
-        <div class="section-header">
+        <div class="section-header upload-heading" id="upload">
             <div>
-                <span class="section-kicker">Новый документ</span>
                 <h2>Загрузить договор</h2>
                 <p>PDF или DOCX до 20 МБ. Реквизиты будут извлечены автоматически.</p>
             </div>
         </div>
-
-
-
+    <div class="overview-main card">
 <form class="upload-zone" action="/upload" method="post"
       enctype="multipart/form-data" id="uploadForm">
+    <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
     <input id="fileInput" type="file" name="file"
            accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
            required hidden>
 
-    <div class="upload-icon" aria-hidden="true">↑</div>
+    <div class="upload-emblem" aria-hidden="true">
+        <span class="emblem-line"></span>
+        <svg width="48" height="58" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="0.1 5.7">
+            <path d="M17 7h22l10 11v39H17V7M39 7v11h10M26 29h14M26 38h14M26 47h8"/>
+        </svg>
+        <span class="emblem-line"></span>
+    </div>
     <div>
-        <h3>Перетащите файл сюда</h3>
+        <h3>Перетащите договор сюда</h3>
         <p>или выберите его на компьютере</p>
     </div>
 
     <button class="primary-btn" type="button" id="chooseFileBtn">
+        <span class="action-mark" aria-hidden="true">{{ icon('dots', 14) }}</span>
         Выбрать файл
     </button>
 
     <div class="selected-file" id="selectedFile"></div>
+    {% if request.state.user.role == 'admin' %}
+    <label class="upload-access">Доступ к документу
+        <select name="access_level">
+            <option value="user">Пользователь</option>
+            <option value="admin">Только администратор</option>
+        </select>
+    </label>
+    {% endif %}
 
 
 <button class="submit-upload" type="submit" id="uploadBtn">
@@ -47,7 +59,7 @@
     <span id="uploadSpinner" class="upload-spinner" hidden></span>
 </button>
 
-<div id="uploadLoading" class="upload-loading" hidden>
+<div id="uploadLoading" class="upload-loading" role="status" aria-live="polite" hidden>
     <div class="loading-heading">
         <span class="loading-pulse"></span>
         <span id="uploadLoadingText">Подготавливаем документ…</span>
@@ -69,21 +81,19 @@
         {% endif %}
     </div>
 
-    <aside class="overview-side">
-        <div class="metric-card card">
+    <aside class="overview-side card">
+        <h2>Состояние реестра</h2>
+        <div class="metric-card">
             <span class="metric-label">Всего документов</span>
-            <strong>{{ stats.total }}</strong>
-            <span class="metric-note">в реестре</span>
+            <strong>{{ dot_number(stats.total) }}</strong>
         </div>
-        <div class="metric-card card">
+        <div class="metric-card">
             <span class="metric-label">С заполненными полями</span>
-            <strong>{{ stats.processed }}</strong>
-            <span class="metric-note">готовы к проверке</span>
+            <strong>{{ dot_number(stats.processed) }}</strong>
         </div>
-        <div class="metric-card card">
+        <div class="metric-card">
             <span class="metric-label">Проверено вручную</span>
-            <strong>{{ stats.checked }}</strong>
-            <span class="metric-note">подтверждённые записи</span>
+            <strong>{{ dot_number(stats.checked) }}</strong>
         </div>
     </aside>
 </section>
@@ -91,30 +101,28 @@
 <section class="content-card card">
     <div class="section-header">
         <div>
-            <span class="section-kicker">Недавняя активность</span>
             <h2>Последние документы</h2>
         </div>
-        <a href="/documents" class="secondary-btn">Открыть реестр →</a>
+        <a href="/documents" class="text-link">Весь реестр {{ icon('arrow', 16) }}</a>
     </div>
 
     {% if contracts %}
-    <div class="table-wrap">
+    <div class="table-wrap" role="region" aria-label="Последние документы — таблица с горизонтальной прокруткой" tabindex="0">
         <table class="registry-table">
             <thead>
             <tr>
                 <th>Документ</th><th>№ договора</th><th>Дата</th>
-                <th>Стороны</th><th>Сумма</th><th></th>
+                <th>Стороны</th><th class="num-cell">Сумма</th>
             </tr>
             </thead>
             <tbody>
             {% for contract in contracts %}
-            <tr class="clickable-row" data-href="/document/{{ contract.id }}">
-                <td>{{ contract.filename }}</td>
-                <td>{{ contract.number or '—' }}</td>
-                <td>{{ contract.contract_date or '—' }}</td>
-                <td>{{ contract.customer or '—' }} → {{ contract.contractor or '—' }}</td>
-                <td>{{ contract.amount or '—' }}</td>
-                <td>›</td>
+            <tr class="clickable-row" data-href="/document/{{ contract.id }}" tabindex="0" aria-label="Открыть {{ contract.filename }}">
+                <td>{{ file_label(contract) }}</td>
+                <td class="number-cell">{{ contract.number or '—' }}</td>
+                <td class="date-cell">{{ date(contract) }}</td>
+                <td class="parties-cell"><span title="{{ contract.customer or '' }}">{{ contract.customer or '—' }}</span><small title="{{ contract.contractor or '' }}">{{ contract.contractor or '—' }}</small></td>
+                <td class="amount-cell">{{ money(contract) }}</td>
             </tr>
             {% endfor %}
             </tbody>

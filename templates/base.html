@@ -1,35 +1,50 @@
 
 <!DOCTYPE html>
+{% from 'ui.html' import icon %}
 <html lang="ru">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#f6f7f9">
+    <meta name="theme-color" content="#F5F5F3">
     <title>{% block title %}DocFlow{% endblock %}</title>
-    <link rel="stylesheet" href="/static/style.css">
+    <link rel="preload" href="/static/fonts/plex-400.ttf" as="font" type="font/ttf" crossorigin>
+    <link rel="stylesheet" href="/static/fonts/fonts.css">
+    <link rel="stylesheet" href="/static/style.css?v=13">
 </head>
 <body>
-<header class="app-header">
-    <div class="header-inner">
+<a class="skip-link" href="#main-content">Перейти к содержимому</a>
+{% if request.state.user %}
+<aside class="app-sidebar">
         <a class="brand" href="/">
-            <span class="brand-mark">D</span>
             <span class="brand-copy">
-                <strong>DocFlow</strong>
-                <small>Управление договорами</small>
+                <img class="brand-wordmark" src="/static/docflow-wordmark.svg?v=2" alt="Doc Flow" width="154" height="27">
             </span>
         </a>
-        <nav class="menu">
-            <a href="/" class="nav-link {% if request.url.path == '/' %}active{% endif %}">Обзор</a>
-            <a href="/documents" class="nav-link {% if request.url.path.startswith('/documents') or request.url.path.startswith('/document') %}active{% endif %}">Документы</a>
+        <nav class="menu" aria-label="Основная навигация">
+            <a href="/" class="nav-link {% if request.url.path == '/' %}active{% endif %}" {% if request.url.path == '/' %}aria-current="page"{% endif %}>Обзор</a>
+            <a href="/documents" class="nav-link {% if request.url.path.startswith('/document') %}active{% endif %}" {% if request.url.path.startswith('/document') %}aria-current="page"{% endif %}>Реестр договоров</a>
+        {% if request.state.user.role == 'admin' %}
+        <a href="/users" class="nav-link {% if request.url.path == '/users' %}active{% endif %}">Пользователи</a>
+        {% endif %}
         </nav>
-    </div>
-</header>
+        <div class="account-panel">
+            <strong>{{ request.state.user.username }}</strong>
+            <span>{{ 'Администратор' if request.state.user.role == 'admin' else 'Пользователь' }}</span>
+            <form action="/logout" method="post">
+                <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
+                <button type="submit" class="text-button">Выйти</button>
+            </form>
+        </div>
+</aside>
+{% endif %}
+<div class="app-workspace {% if not request.state.user %}auth-workspace{% endif %}">
 
 <div class="page-shell">
-    <main>{% block content %}{% endblock %}</main>
+    <main id="main-content">{% block content %}{% endblock %}</main>
+</div>
 </div>
 
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=2"></script>
 </body>
 </html>
 

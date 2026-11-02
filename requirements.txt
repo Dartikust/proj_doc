@@ -2,6 +2,9 @@ fastapi
 uvicorn[standard]
 jinja2
 python-multipart
+python-dotenv
+requests
+pypdf
 
 pymupdf
 python-docx

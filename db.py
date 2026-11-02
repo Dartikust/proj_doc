@@ -97,6 +97,7 @@ def init_db():
         }
 
         migrations = {
+            "access_level": "ALTER TABLE contracts ADD COLUMN access_level TEXT NOT NULL DEFAULT 'user' CHECK(access_level IN ('user', 'admin'))",
             "contract_date_iso": "ALTER TABLE contracts ADD COLUMN contract_date_iso TEXT",
             "amount_value": "ALTER TABLE contracts ADD COLUMN amount_value REAL",
             "raw_text": "ALTER TABLE contracts ADD COLUMN raw_text TEXT",
@@ -124,6 +125,7 @@ def init_db():
             ))
 
         for column, index_name in [
+            ("access_level", "idx_contract_access"),
             ("contract_date_iso", "idx_contract_date"),
             ("amount_value", "idx_amount_value"),
             ("customer", "idx_customer"),
@@ -146,15 +148,18 @@ def add_contract(
     amount=None,
     raw_text=None,
     status="Ожидает обработки",
+    access_level="user",
 ):
+    if access_level not in {"user", "admin"}:
+        raise ValueError("Неизвестный уровень доступа")
     with _connect() as conn:
         cursor = conn.execute("""
             INSERT INTO contracts (
                 filename, stored_name, number, contract_date,
                 contract_date_iso, customer, contractor, amount,
-                amount_value, raw_text, status
+                amount_value, raw_text, status, access_level
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             filename,
             stored_name,
@@ -167,6 +172,7 @@ def add_contract(
             _normalize_amount(amount),
             raw_text,
             status,
+            access_level,
         ))
         return cursor.lastrowid
 
@@ -180,9 +186,13 @@ def _build_filters(
     amount_min=None,
     amount_max=None,
     status=None,
+    access_level=None,
 ):
     clauses = []
     params = []
+    if access_level is not None:
+        clauses.append("access_level = ?")
+        params.append(access_level)
 
     if search:
         like = f"%{search}%"
@@ -243,6 +253,7 @@ def search_contracts(
     order="desc",
     limit=25,
     offset=0,
+    access_level=None,
 ):
     where, params = _build_filters(
         search=search,
@@ -253,6 +264,7 @@ def search_contracts(
         amount_min=amount_min,
         amount_max=amount_max,
         status=status,
+        access_level=access_level,
     )
 
     sort_column = SORT_COLUMNS.get(sort, "created_at")
@@ -286,25 +298,27 @@ def search_contracts(
     return [dict(row) for row in rows], total
 
 
-def get_all_contracts(limit=None, search=None):
+def get_all_contracts(limit=None, search=None, access_level=None):
     actual_limit = limit if limit is not None else 1000000
     rows, _ = search_contracts(
         search=search,
         limit=actual_limit,
         offset=0,
+        access_level=access_level,
     )
     return rows
 
 
-def get_filter_options():
+def get_filter_options(access_level=None):
     with _connect() as conn:
         statuses = [
             row[0]
             for row in conn.execute("""
                 SELECT DISTINCT status FROM contracts
                 WHERE status IS NOT NULL AND TRIM(status) != ''
-                ORDER BY status COLLATE NOCASE
-            """).fetchall()
+            """ + (" AND access_level = ?" if access_level else "")
+                + " ORDER BY status COLLATE NOCASE",
+                [access_level] if access_level else []).fetchall()
         ]
     return {"statuses": statuses}
 
@@ -358,25 +372,25 @@ def delete_contract(contract_id):
         )
 
 
-def get_stats():
+def set_contract_access(contract_id, access_level):
+    if access_level not in {"user", "admin"}:
+        raise ValueError("Неизвестный уровень доступа")
     with _connect() as conn:
-        total = conn.execute(
-            "SELECT COUNT(*) FROM contracts"
-        ).fetchone()[0]
+        conn.execute("UPDATE contracts SET access_level = ? WHERE id = ?",
+                     (access_level, contract_id))
 
-        processed = conn.execute("""
-            SELECT COUNT(*) FROM contracts
-            WHERE number IS NOT NULL
-               OR contract_date IS NOT NULL
-               OR customer IS NOT NULL
-               OR contractor IS NOT NULL
-               OR amount IS NOT NULL
-        """).fetchone()[0]
 
-        checked = conn.execute("""
-            SELECT COUNT(*) FROM contracts
-            WHERE status = 'Проверено вручную'
-        """).fetchone()[0]
+def get_stats(access_level=None):
+    with _connect() as conn:
+        where, params = _build_filters(access_level=access_level)
+        row = conn.execute("""
+            SELECT COUNT(*),
+                COALESCE(SUM(number IS NOT NULL OR contract_date IS NOT NULL
+                    OR customer IS NOT NULL OR contractor IS NOT NULL OR amount IS NOT NULL), 0),
+                COALESCE(SUM(status = 'Проверено вручную'), 0)
+            FROM contracts
+        """ + where, params).fetchone()
+        total, processed, checked = row
 
     return {
         "total": total,

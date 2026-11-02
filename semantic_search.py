@@ -3,7 +3,6 @@ from functools import lru_cache
 import sqlite3
 
 import numpy as np
-from sentence_transformers import SentenceTransformer
 
 from db import DB_PATH
 
@@ -14,6 +13,8 @@ CHUNK_OVERLAP = 200
 
 @lru_cache(maxsize=1)
 def get_model():
+    from sentence_transformers import SentenceTransformer
+
     return SentenceTransformer(MODEL_NAME)
 
 
@@ -105,7 +106,7 @@ def delete_contract_index(contract_id: int):
         )
 
 
-def semantic_search(query: str, limit: int = 10) -> list[dict]:
+def semantic_search(query: str, limit: int = 10, access_level=None) -> list[dict]:
     query = query.strip()
     if not query:
         return []
@@ -114,9 +115,11 @@ def semantic_search(query: str, limit: int = 10) -> list[dict]:
 
     with sqlite3.connect(DB_PATH, timeout=30) as conn:
         rows = conn.execute("""
-            SELECT contract_id, chunk_text, embedding
-            FROM contract_chunks
-        """).fetchall()
+            SELECT chunks.contract_id, chunks.chunk_text, chunks.embedding
+            FROM contract_chunks AS chunks
+            JOIN contracts ON contracts.id = chunks.contract_id
+        """ + (" WHERE contracts.access_level = ?" if access_level else ""),
+            [access_level] if access_level else []).fetchall()
 
     if not rows:
         return []

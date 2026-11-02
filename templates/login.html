@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Первый запуск' if setup else 'Вход' }} — DocFlow{% endblock %}
+{% block content %}
+<section class="auth-card card">
+    <img src="/static/docflow-wordmark.svg?v=2" alt="Doc Flow" width="154" height="27">
+    <h1>{{ 'Создать администратора' if setup else 'Вход в систему' }}</h1>
+    <p class="subtitle">{{ 'Первый запуск. Создайте учётную запись администратора, затем добавьте пользователей.' if setup else 'Войдите, чтобы работать с реестром договоров.' }}</p>
+    {% if error %}<p class="alert error-box" role="alert">{{ error }}</p>{% endif %}
+    <form action="{{ '/setup' if setup else '/login' }}" method="post" class="details-form">
+        <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
+        <label><span>Логин</span><input name="username" autocomplete="username" minlength="3" maxlength="64" required autofocus></label>
+        <label><span>Пароль</span><input name="password" type="password" autocomplete="{{ 'new-password' if setup else 'current-password' }}" {% if setup %}minlength="10"{% endif %} maxlength="256" required></label>
+        {% if setup %}<p class="field-hint">Не менее 10 символов. Сохраните пароль: он понадобится для входа.</p>{% endif %}
+        <button type="submit" class="primary-btn full-width">{{ 'Создать и войти' if setup else 'Войти' }}</button>
+    </form>
+</section>
+{% endblock %}

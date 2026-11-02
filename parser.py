@@ -4,10 +4,14 @@ import logging
 import os
 import re
 from pathlib import Path
+from time import perf_counter
 
 import requests
 from docx import Document
+from dotenv import load_dotenv
 from pypdf import PdfReader
+
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
 logger = logging.getLogger(__name__)
 
@@ -106,9 +110,9 @@ def extract_contract_fields(raw_text: str) -> dict:
     api_key = os.environ.get("OPENWEBUI_API_KEY", "").strip()
 
     if not base_url:
-        raise RuntimeError("Не задана переменная OPENWEBUI_BASE_URL")
+        raise RuntimeError("Не задана переменная OPENWEBUI_BASE_URL. Укажите адрес Open WebUI в файле .env в папке проекта и перезапустите сервер.")
     if not api_key:
-        raise RuntimeError("Не задана переменная OPENWEBUI_API_KEY")
+        raise RuntimeError("Не задана переменная OPENWEBUI_API_KEY. Укажите API-ключ Open WebUI в файле .env в папке проекта и перезапустите сервер.")
 
     prompt = """
 Ты извлекаешь реквизиты из русского юридического документа.
@@ -133,6 +137,7 @@ amount: общая сумма договора числом без валюты 
 - Сохраняй полные юридические названия организаций.
 """
 
+    started = perf_counter()
     response = requests.post(
         f"{base_url}/api/chat/completions",
         headers={
@@ -153,13 +158,11 @@ amount: общая сумма договора числом без валюты 
         timeout=180,
     )
     response.raise_for_status()
+    logger.info("Ответ Open WebUI: %.2f с", perf_counter() - started)
 
     result = response.json()
     try:
         content = result["choices"][0]["message"]["content"]
-        print("\n========== ОТВЕТ QWEN ==========")
-        print(content)
-        print("========== КОНЕЦ ОТВЕТА ==========\n")
     except (KeyError, IndexError, TypeError) as exc:
         raise ValueError(
             f"Неожиданный ответ Open WebUI: {str(result)[:1000]}"
@@ -185,6 +188,7 @@ amount: общая сумма договора числом без валюты 
 def parse_contract(file_path: Path) -> dict:
     """Извлекает текст и реквизиты договора."""
     suffix = file_path.suffix.lower()
+    started = perf_counter()
 
     if suffix == ".pdf":
         raw_text = extract_text_from_pdf(file_path)
@@ -194,6 +198,10 @@ def parse_contract(file_path: Path) -> dict:
         raise ValueError(f"Неподдерживаемый формат файла: {suffix}")
 
     raw_text = (raw_text or "").strip()
+    logger.info(
+        "Чтение %s: %.2f с, %s символов", suffix,
+        perf_counter() - started, len(raw_text),
+    )
 
     if not raw_text:
         return {

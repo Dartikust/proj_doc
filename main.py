@@ -1,16 +1,22 @@
 import asyncio
 import logging
+import secrets
+import hmac
+from collections import defaultdict, deque
+from time import monotonic
 from contextlib import asynccontextmanager
 from math import ceil
 from pathlib import Path
+from time import perf_counter
+from threading import Lock
 from urllib.parse import urlencode
 from uuid import uuid4
 
 from fastapi import (
     FastAPI, File, Form, HTTPException, Query, Request,
-    UploadFile, BackgroundTasks,
+    UploadFile, BackgroundTasks, Depends,
 )
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -24,8 +30,11 @@ from db import (
     init_db,
     search_contracts,
     update_contract_fields,
+    set_contract_access,
 )
+import auth
 from parser import parse_contract
+from document_sources import build_document_sources
 from semantic_search import (
     delete_contract_index,
     index_contract,
@@ -43,6 +52,7 @@ PAGE_SIZE = 25
 MAX_BATCH_FILES = 100
 BATCH_JOBS = {}
 BATCH_SEMAPHORE = asyncio.Semaphore(1)
+INDEX_LOCK = Lock()
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -54,14 +64,160 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    auth.init_auth()
     init_semantic_db()
     logger.info("DocFlow запущен")
     yield
 
 
-app = FastAPI(title="DocFlow — реестр договоров", lifespan=lifespan)
+async def check_csrf(request: Request):
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        form = await request.form()
+        token = request.headers.get("X-CSRF-Token") or form.get("csrf_token", "")
+        expected = request.cookies.get(auth.CSRF_COOKIE, "")
+        if not expected or not isinstance(token, str) or not hmac.compare_digest(token.encode(), expected.encode()):
+            raise HTTPException(403, "Форма устарела. Обновите страницу и повторите действие.")
+
+
+app = FastAPI(title="DocFlow — реестр договоров", lifespan=lifespan,
+              dependencies=[Depends(check_csrf)])
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+
+
+@app.middleware("http")
+async def authentication(request: Request, call_next):
+    user = auth.session_user(request.cookies.get(auth.SESSION_COOKIE))
+    request.state.user = user
+    request.state.csrf_token = request.cookies.get(auth.CSRF_COOKIE) or secrets.token_urlsafe(32)
+    public = request.url.path in {"/login", "/setup"} or request.url.path.startswith("/static/")
+    if not public and not user:
+        response = (RedirectResponse("/login" if auth.has_users() else "/setup", 303)
+                    if request.method == "GET" else JSONResponse({"detail": "Войдите в систему"}, 401))
+    else:
+        response = await call_next(request)
+    if auth.CSRF_COOKIE not in request.cookies:
+        response.set_cookie(auth.CSRF_COOKIE, request.state.csrf_token, httponly=True,
+                            secure=request.url.scheme == "https", samesite="strict")
+    if not request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+    return response
+
+
+def require_admin(request: Request):
+    if not request.state.user or request.state.user["role"] != "admin":
+        raise HTTPException(403, "Действие доступно только администратору")
+
+
+def visible_level(request):
+    return None if request.state.user["role"] == "admin" else "user"
+
+
+def visible_contract(request, contract_id):
+    contract = get_contract(contract_id)
+    if not contract or (visible_level(request) and contract["access_level"] != "user"):
+        raise HTTPException(404, "Документ не найден")
+    return contract
+
+
+def auth_page(request, setup=False, error="", status_code=200):
+    return templates.TemplateResponse(request=request, name="login.html",
+        context={"setup": setup, "error": error}, status_code=status_code)
+
+
+@app.get("/setup", response_class=HTMLResponse)
+async def setup_page(request: Request):
+    if auth.has_users():
+        return RedirectResponse("/login", 303)
+    return auth_page(request, setup=True)
+
+
+@app.post("/setup")
+async def setup_admin(request: Request, username: str = Form(...), password: str = Form(...)):
+    try:
+        user_id = await asyncio.to_thread(auth.create_user, username, password, first_admin=True)
+    except ValueError as exc:
+        return auth_page(request, setup=True, error=str(exc), status_code=400)
+    return await login_response(request, user_id)
+
+
+@app.get("/login", response_class=HTMLResponse)
+async def login_page(request: Request):
+    if request.state.user:
+        return RedirectResponse("/", 303)
+    if not auth.has_users():
+        return RedirectResponse("/setup", 303)
+    return auth_page(request)
+
+
+LOGIN_ATTEMPTS = defaultdict(deque)
+
+
+async def login_response(request, user_id):
+    auth.revoke_session(request.cookies.get(auth.SESSION_COOKIE))
+    response = RedirectResponse("/", 303)
+    response.set_cookie(auth.SESSION_COOKIE, auth.create_session(user_id),
+        max_age=auth.SESSION_SECONDS, httponly=True, secure=request.url.scheme == "https", samesite="lax")
+    return response
+
+
+@app.post("/login")
+async def login(request: Request, username: str = Form(...), password: str = Form(...)):
+    address = request.client.host if request.client else "unknown"
+    now = monotonic()
+    for key in list(LOGIN_ATTEMPTS):
+        attempts = LOGIN_ATTEMPTS[key]
+        while attempts and attempts[0] < now - 300:
+            attempts.popleft()
+        if not attempts:
+            del LOGIN_ATTEMPTS[key]
+    attempts = LOGIN_ATTEMPTS[address]
+    if len(attempts) >= 10:
+        return auth_page(request, error="Слишком много попыток входа. Повторите через 5 минут.", status_code=429)
+    attempts.append(now)
+    user = await asyncio.to_thread(auth.authenticate, username, password)
+    if not user:
+        return auth_page(request, error="Неверный логин или пароль.", status_code=400)
+    return await login_response(request, user["id"])
+
+
+@app.post("/logout")
+async def logout(request: Request):
+    auth.revoke_session(request.cookies.get(auth.SESSION_COOKIE))
+    response = RedirectResponse("/login", 303)
+    response.delete_cookie(auth.SESSION_COOKIE)
+    return response
+
+
+def users_response(request, error="", status_code=200):
+    return templates.TemplateResponse(request=request, name="users.html",
+        context={"users": auth.list_users(), "error": error}, status_code=status_code)
+
+
+@app.get("/users", dependencies=[Depends(require_admin)])
+async def users_page(request: Request):
+    return users_response(request)
+
+
+@app.post("/users", dependencies=[Depends(require_admin)])
+async def add_user(request: Request, username: str = Form(...), password: str = Form(...), role: str = Form("user")):
+    try:
+        await asyncio.to_thread(auth.create_user, username, password, role)
+    except ValueError as exc:
+        return users_response(request, str(exc), 400)
+    return RedirectResponse("/users", 303)
+
+
+@app.post("/users/{user_id}", dependencies=[Depends(require_admin)])
+async def edit_user(request: Request, user_id: int, role: str = Form(...),
+                    active: str = Form("0"), password: str = Form("")):
+    try:
+        await asyncio.to_thread(auth.update_user, user_id, role, active == "1", password)
+    except ValueError as exc:
+        return users_response(request, str(exc), 400)
+    return RedirectResponse("/users", 303)
 
 
 def _parse_optional_float(value: str | None):
@@ -94,7 +250,21 @@ def _index_contract_safely(contract_id: int, text: str | None):
         return False
 
     try:
-        index_contract(contract_id, text)
+        # Только одна индексация одновременно: модель не загружается
+        # несколько раз при параллельных загрузках документов.
+        with INDEX_LOCK:
+            if not get_contract(contract_id):
+                return False
+            started = perf_counter()
+            index_contract(contract_id, text)
+            # Документ мог быть удалён во время вычисления эмбеддингов.
+            if not get_contract(contract_id):
+                delete_contract_index(contract_id)
+                return False
+            logger.info(
+                "Индексация id=%s: %.2f с", contract_id,
+                perf_counter() - started,
+            )
         return True
     except Exception:
         logger.exception(
@@ -110,8 +280,8 @@ async def home(request: Request):
         request=request,
         name="index.html",
         context={
-            "contracts": get_all_contracts(limit=5),
-            "stats": get_stats(),
+            "contracts": get_all_contracts(limit=5, access_level=visible_level(request)),
+            "stats": get_stats(access_level=visible_level(request)),
             "error": request.query_params.get("error", ""),
         },
     )
@@ -162,7 +332,7 @@ async def documents_page(
     offset = (page - 1) * PAGE_SIZE
 
     if q and mode == "semantic":
-        semantic_results = semantic_search(q, limit=500)
+        semantic_results = await asyncio.to_thread(semantic_search, q, limit=500, access_level=visible_level(request))
         ranked_ids = list(dict.fromkeys(
             item["contract_id"] for item in semantic_results
         ))
@@ -170,7 +340,7 @@ async def documents_page(
 
         for contract_id in ranked_ids:
             contract = get_contract(contract_id)
-            if not contract:
+            if not contract or (visible_level(request) and contract["access_level"] != "user"):
                 continue
 
             contract_date = contract.get("contract_date_iso") or ""
@@ -233,6 +403,7 @@ async def documents_page(
             order=order,
             limit=PAGE_SIZE,
             offset=offset,
+            access_level=visible_level(request),
         )
 
     total_pages = max(1, ceil(total / PAGE_SIZE))
@@ -268,7 +439,7 @@ async def documents_page(
             "contracts": contracts,
             "total": total,
             "filters": filters,
-            "options": get_filter_options(),
+            "options": get_filter_options(access_level=visible_level(request)),
             "sort_labels": sort_labels,
             "page": page,
             "total_pages": total_pages,
@@ -280,7 +451,16 @@ async def documents_page(
 
 
 @app.post("/upload")
-async def upload_contract(file: UploadFile = File(...)):
+async def upload_contract(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    access_level: str = Form("user"),
+):
+    if access_level not in {"user", "admin"}:
+        raise HTTPException(400, "Неизвестный уровень доступа")
+    if access_level != "user":
+        require_admin(request)
     original_name = Path(file.filename or "").name
     extension = Path(original_name).suffix.lower()
 
@@ -313,7 +493,7 @@ async def upload_contract(file: UploadFile = File(...)):
 
     try:
         logger.info("Начинаю распознавание: %s", original_name)
-        parsed = parse_contract(path)
+        parsed = await asyncio.to_thread(parse_contract, path)
         logger.info(
             "Результат распознавания: %s",
             {key: value for key, value in parsed.items()
@@ -329,6 +509,7 @@ async def upload_contract(file: UploadFile = File(...)):
 
     try:
         contract_id = add_contract(
+            access_level=access_level,
             filename=original_name,
             stored_name=stored_name,
             number=parsed.get("number"),
@@ -347,7 +528,9 @@ async def upload_contract(file: UploadFile = File(...)):
             status_code=303,
         )
 
-    _index_contract_safely(contract_id, parsed.get("raw_text"))
+    background_tasks.add_task(
+        _index_contract_safely, contract_id, parsed.get("raw_text")
+    )
 
     return RedirectResponse(
         url=f"/document/{contract_id}",
@@ -363,6 +546,7 @@ def _process_batch_file(job_id: str, item: dict) -> None:
         parsed = parse_contract(path)
 
         contract_id = add_contract(
+            access_level=BATCH_JOBS[job_id]["access_level"],
             filename=item["filename"],
             stored_name=path.name,
             number=parsed.get("number"),
@@ -417,10 +601,16 @@ async def _run_batch_job(job_id: str) -> None:
 
 @app.post("/upload/batch")
 async def upload_batch(
+    request: Request,
     background_tasks: BackgroundTasks,
     files: list[UploadFile] = File(...),
+    access_level: str = Form("user"),
 ):
     """Принимает до 100 PDF/DOCX и запускает фоновую обработку."""
+    if access_level not in {"user", "admin"}:
+        raise HTTPException(400, "Неизвестный уровень доступа")
+    if access_level != "user":
+        require_admin(request)
     if not files:
         raise HTTPException(status_code=400, detail="Выберите файлы")
 
@@ -487,6 +677,8 @@ async def upload_batch(
         items.append(item)
 
     BATCH_JOBS[job_id] = {
+        "owner_id": request.state.user["id"],
+        "access_level": access_level,
         "status": "Обрабатывается",
         "total": len(items),
         "completed": sum(
@@ -501,11 +693,11 @@ async def upload_batch(
 
 
 @app.get("/upload/batch/{job_id}")
-async def get_batch_status(job_id: str):
+async def get_batch_status(request: Request, job_id: str):
     """Возвращает текущие статусы файлов."""
     job = BATCH_JOBS.get(job_id)
 
-    if not job:
+    if not job or (request.state.user["role"] != "admin" and job["owner_id"] != request.state.user["id"]):
         raise HTTPException(
             status_code=404,
             detail="Задача не найдена. Возможно, сервер перезапускался.",
@@ -524,10 +716,12 @@ async def get_batch_status(job_id: str):
                 "url": item["url"],
             }
             for item in job["items"]
+            if not item["contract_id"] or request.state.user["role"] == "admin"
+                or (get_contract(item["contract_id"]) or {}).get("access_level") == "user"
         ],
     }
 
-@app.post("/semantic/reindex")
+@app.post("/semantic/reindex", dependencies=[Depends(require_admin)])
 async def reindex_documents():
     contracts = get_all_contracts(limit=100000)
     indexed = 0
@@ -537,7 +731,7 @@ async def reindex_documents():
         text = contract.get("raw_text")
         if not text:
             skipped += 1
-        elif _index_contract_safely(contract["id"], text):
+        elif await asyncio.to_thread(_index_contract_safely, contract["id"], text):
             indexed += 1
         else:
             skipped += 1
@@ -551,18 +745,16 @@ async def reindex_documents():
 
 @app.get("/document/{contract_id}", response_class=HTMLResponse)
 async def document_page(request: Request, contract_id: int):
-    contract = get_contract(contract_id)
-    if not contract:
-        raise HTTPException(status_code=404, detail="Документ не найден")
+    contract = visible_contract(request, contract_id)
 
     return templates.TemplateResponse(
         request=request,
         name="document.html",
-        context={"contract": contract},
+        context={"contract": contract, "sources": build_document_sources(contract)},
     )
 
 
-@app.post("/document/{contract_id}/edit")
+@app.post("/document/{contract_id}/edit", dependencies=[Depends(require_admin)])
 async def edit_document(
     contract_id: int,
     number: str = Form(""),
@@ -590,10 +782,8 @@ async def edit_document(
 
 
 @app.get("/document/{contract_id}/file")
-async def download_file(contract_id: int):
-    contract = get_contract(contract_id)
-    if not contract:
-        raise HTTPException(status_code=404, detail="Документ не найден")
+async def download_file(request: Request, contract_id: int):
+    contract = visible_contract(request, contract_id)
 
     path = UPLOAD_DIR / contract["stored_name"]
     if not path.exists():
@@ -602,7 +792,7 @@ async def download_file(contract_id: int):
     return FileResponse(path, filename=contract["filename"])
 
 
-@app.post("/document/{contract_id}/delete")
+@app.post("/document/{contract_id}/delete", dependencies=[Depends(require_admin)])
 async def delete_document_route(contract_id: int):
     contract = get_contract(contract_id)
     if not contract:
@@ -616,3 +806,13 @@ async def delete_document_route(contract_id: int):
     delete_contract(contract_id)
 
     return RedirectResponse(url="/documents", status_code=303)
+
+
+@app.post("/document/{contract_id}/access", dependencies=[Depends(require_admin)])
+async def change_access(contract_id: int, access_level: str = Form(...)):
+    if not get_contract(contract_id):
+        raise HTTPException(404, "Документ не найден")
+    if access_level not in {"user", "admin"}:
+        raise HTTPException(400, "Неизвестный уровень доступа")
+    set_contract_access(contract_id, access_level)
+    return RedirectResponse(f"/document/{contract_id}", 303)

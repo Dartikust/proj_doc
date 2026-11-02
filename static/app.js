@@ -77,6 +77,7 @@ if (zone && upload && uploadLoading) {
         upload.disabled = true;
         choose.disabled = true;
         input.disabled = true;
+        zone.setAttribute('aria-busy', 'true');
 
         upload.classList.add('is-loading');
         uploadLoading.hidden = false;
@@ -88,17 +89,17 @@ if (zone && upload && uploadLoading) {
             uploadLoadingText.textContent = 'Отправляем документ на обработку…';
         }
 
-        setTimeout(() => {
+        const recognitionTimer = setTimeout(() => {
             if (uploadLoadingText) {
                 uploadLoadingText.textContent =
                     'Распознаём реквизиты с помощью ИИ…';
             }
         }, 3000);
 
-        setTimeout(() => {
+        const waitingTimer = setTimeout(() => {
             if (uploadLoadingText) {
                 uploadLoadingText.textContent =
-                    'Завершаем обработку документа…';
+                    'Ожидаем ответ нейросети. Документ ещё обрабатывается…';
             }
         }, 15000);
 
@@ -127,6 +128,12 @@ if (zone && upload && uploadLoading) {
             if (uploadBtnText) {
                 uploadBtnText.textContent = 'Попробовать ещё раз';
             }
+            upload.classList.remove('is-loading');
+        })
+        .finally(() => {
+            clearTimeout(recognitionTimer);
+            clearTimeout(waitingTimer);
+            zone.setAttribute('aria-busy', 'false');
         });
     });
 }

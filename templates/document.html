@@ -1,63 +1,75 @@
 
 {% extends "base.html" %}
+{% from 'ui.html' import icon, status %}
 {% block title %}{{ contract.filename }} — DocFlow{% endblock %}
 
 {% block content %}
 <section class="document-heading">
-    <a class="back-link" href="/documents">← Реестр документов</a>
-    <h1>{{ contract.number or contract.filename }}</h1>
+    <a class="back-link" href="/documents">{{ icon('back', 16) }} Реестр договоров</a>
+    <div class="document-title-row"><h1>{{ contract.number or contract.filename }}</h1>{{ status(contract) }}</div>
     <p>{{ contract.filename }} · загружен {{ contract.created_at or '—' }}</p>
-    <p class="status-pill">{{ contract.status }}</p>
 </section>
 
 <div class="document-grid">
     <section class="card document-preview">
         <h2>Текст документа</h2>
+        <p class="source-explanation">Цветные фрагменты соответствуют реквизитам справа. Нажмите «В тексте» у поля, чтобы перейти к совпадению.</p>
         {% if contract.raw_text %}
-        <pre class="raw-text">{{ contract.raw_text }}</pre>
+        <pre class="raw-text" id="documentText" tabindex="0" aria-label="Извлечённый текст договора с подсветкой реквизитов">{%- for segment in sources.segments -%}{%- if segment.fields -%}<mark class="source-highlight" id="source-{{ segment.start }}" data-source-fields="{{ segment.fields|join(' ') }}" data-color="{{ segment.fields[0] }}" tabindex="-1" title="{% for field in sources.fields if field.key in segment.fields %}{{ field.label }}{% if not loop.last %}, {% endif %}{% endfor %}">{{ segment.text }}</mark>{%- else -%}{{ segment.text }}{%- endif -%}{%- endfor -%}</pre>
         {% else %}
         <p>Текст не удалось извлечь. Если PDF — это скан, потребуется OCR.</p>
         {% endif %}
-        <a class="secondary-btn" href="/document/{{ contract.id }}/file">Скачать исходный файл</a>
+        <a class="secondary-btn" href="/document/{{ contract.id }}/file">{{ icon('download', 17) }} Скачать исходный файл</a>
     </section>
 
     <section class="card details-panel">
         <h2>Реквизиты договора</h2>
-        <p>Проверьте результат распознавания. Поля можно отредактировать вручную.</p>
+        <p>{{ 'Проверьте результат распознавания. Поля можно отредактировать вручную.' if request.state.user.role == 'admin' else 'Реквизиты, извлечённые из документа. Изменения вносит администратор.' }}</p>
 
        <form action="/document/{{ contract.id }}/edit" method="post" class="details-form" id="detailsForm">
-            <label>
-                <span>Номер договора</span>
-                <input name="number" value="{{ contract.number or '' }}" placeholder="Например, 128/26">
-            </label>
-
-            <label>
-                <span>Дата заключения</span>
-                <input type="date" name="contract_date" value="{{ contract.contract_date_iso or '' }}">
-            </label>
-
-            <label>
-                <span>Заказчик</span>
-                <input name="customer" value="{{ contract.customer or '' }}">
-            </label>
-
-            <label>
-                <span>Исполнитель</span>
-                <input name="contractor" value="{{ contract.contractor or '' }}">
-            </label>
-
-            <label>
-                <span>Сумма договора</span>
-                <input name="amount" inputmode="decimal" value="{{ contract.amount or '' }}" placeholder="150000">
-            </label>
-
-            <button class="primary-btn full-width" type="submit">Сохранить изменения</button>
+            <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
+            <fieldset class="details-fields" {% if request.state.user.role != 'admin' %}disabled{% endif %}>
+            {% for field in sources.fields %}
+            <div class="source-field" data-source-field="{{ field.key }}" data-has-source="{{ 'true' if field.matches else 'false' }}">
+                <label>
+                    <span>{{ field.label }}</span>
+                    <input name="{{ field.input_name }}" {% if field.key == 'date' %}type="date" value="{{ contract.contract_date_iso or '' }}"{% else %}value="{{ field.value }}"{% endif %} {% if field.key == 'amount' %}inputmode="decimal"{% endif %}>
+                </label>
+                <div class="source-location" data-source-location>
+                    {% if field.matches %}
+                    <a class="source-jump" href="#{{ field.matches[0].target }}" data-source-key="{{ field.key }}" data-source-matches='{{ field.matches|tojson }}' title="Найти {{ field.label|lower }} в извлечённом тексте">В тексте {{ icon('arrow', 13) }}</a>
+                    <span data-source-line>Строка {{ field.matches[0].line }}{% if field.matches|length > 1 %} · совпадений: {{ field.matches|length }}{% endif %}</span>
+                    {% else %}
+                    <span>{{ 'Совпадение в тексте не найдено' if field.value != '' else 'Реквизит не заполнен' }}</span>
+                    {% endif %}
+                </div>
+                <p class="source-unsaved" hidden>Сохраните изменения, чтобы обновить подсветку.</p>
+            </div>
+            {% endfor %}
+            </fieldset>
+            {% if request.state.user.role == 'admin' %}
+            <button class="primary-btn full-width" type="submit"><span class="action-mark" aria-hidden="true">{{ icon('dots', 14) }}</span>Сохранить изменения</button>
+            {% endif %}
         </form>
 
-        <form action="/document/{{ contract.id }}/delete" method="post"
+        {% if request.state.user.role == 'admin' %}
+        <form action="/document/{{ contract.id }}/access" method="post" class="access-form details-form">
+            <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
+            <h3>Доступ к документу</h3>
+            <label><span>Кто может просматривать</span>
+                <select name="access_level">
+                    <option value="user" {% if contract.access_level == 'user' %}selected{% endif %}>Пользователь</option>
+                    <option value="admin" {% if contract.access_level == 'admin' %}selected{% endif %}>Только администратор</option>
+                </select>
+            </label>
+            <button type="submit" class="secondary-btn full-width">Сохранить доступ</button>
+        </form>
+        <form class="danger-zone" action="/document/{{ contract.id }}/delete" method="post"
               onsubmit="return confirm('Удалить документ без возможности восстановления?')">
+            <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
             <button class="danger-link" type="submit">Удалить документ</button>
         </form>
+        {% endif %}
     </section>
 </div>
 
@@ -88,4 +100,5 @@ document.addEventListener("DOMContentLoaded", function () {
     });
 });
 </script>
+<script src="/static/document-sources.js?v=1" defer></script>
 {% endblock %}

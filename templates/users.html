@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Пользователи — DocFlow{% endblock %}
+{% block content %}
+<section class="page-heading">
+    <h1>Пользователи</h1>
+    <p class="subtitle">Учётные записи и права доступа к реестру.</p>
+</section>
+{% if error %}<div class="alert error-box" role="alert">{{ error }}</div>{% endif %}
+<section class="card users-create">
+    <h2>Добавить пользователя</h2>
+    <form action="/users" method="post" class="user-create-form details-form">
+        <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
+        <label><span>Логин</span><input name="username" autocomplete="off" minlength="3" maxlength="64" required></label>
+        <label><span>Пароль · от 10 символов</span><input name="password" type="password" autocomplete="new-password" minlength="10" maxlength="256" required></label>
+        <label><span>Роль</span><select name="role"><option value="user">Пользователь</option><option value="admin">Администратор</option></select></label>
+        <button type="submit" class="primary-btn">Создать</button>
+    </form>
+</section>
+<section class="card users-list">
+    <h2>Учётные записи</h2>
+    <p class="field-hint">При изменении учётной записи её текущие сеансы завершаются.</p>
+    {% for user in users %}
+    <form action="/users/{{ user.id }}" method="post" class="user-row details-form">
+        <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
+        <div class="user-name"><strong>{{ user.username }}</strong>{% if user.id == request.state.user.id %}<small>Ваша учётная запись</small>{% endif %}</div>
+        <label><span>Роль</span><select name="role"><option value="user" {% if user.role == 'user' %}selected{% endif %}>Пользователь</option><option value="admin" {% if user.role == 'admin' %}selected{% endif %}>Администратор</option></select></label>
+        <label><span>Состояние</span><select name="active"><option value="1" {% if user.active %}selected{% endif %}>Активен</option><option value="0" {% if not user.active %}selected{% endif %}>Отключён</option></select></label>
+        <label><span>Новый пароль</span><input name="password" type="password" autocomplete="new-password" minlength="10" maxlength="256" placeholder="Без изменений"></label>
+        <button type="submit" class="secondary-btn">Сохранить</button>
+    </form>
+    {% endfor %}
+</section>
+{% endblock %}
