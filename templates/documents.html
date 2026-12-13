@@ -4,7 +4,7 @@
 {% block title %}Документы — DocFlow{% endblock %}
 
 {% macro sort_header(key, label) %}
-{% set is_active = filters.sort == key %}
+{% set is_active = effective_sort == key %}
 {% set next_order = 'asc' if (not is_active or filters.order == 'desc') else 'desc' %}
 <a class="sort-link" href="{{ documents_url(sort=key, order=next_order, page=1) }}">
     {{ label }} {% if is_active %}{{ '↑' if filters.order == 'asc' else '↓' }}{% endif %}
@@ -30,13 +30,13 @@
                     aria-label="Поиск договоров"
                     name="q"
                     value="{{ filters.q }}"
-                    placeholder="Номер, заказчик, исполнитель, файл или текст"
+                    placeholder="{{ 'Например, услуги по обслуживанию оборудования' if filters.mode == 'semantic' else 'Номер, дата, заказчик, исполнитель, сумма или файл' }}"
                 >
             </div>
 
             <button class="filter-submit" type="submit">
                 <span class="action-mark" aria-hidden="true">{{ icon('dots', 14) }}</span>
-                Применить
+                {{ 'Сортировать' if filters.mode == 'semantic' else 'Применить' }}
             </button>
 
             {% if active_filter_count %}
@@ -154,6 +154,10 @@
         [sortSelect, orderSelect, modeSelect, statusSelect].forEach(function (select) {
             if (!select) return;
             select.addEventListener("change", function () {
+                if (select === modeSelect) {
+                    sortSelect.value = "auto";
+                    orderSelect.value = "desc";
+                }
                 form.requestSubmit();
             });
         });

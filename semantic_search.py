@@ -132,7 +132,7 @@ def semantic_search(query: str, limit: int = 10, access_level=None) -> list[dict
         show_progress_bar=False,
     ).astype(np.float32)
 
-    results = []
+    best_by_contract = {}
 
     for contract_id, chunk_text, blob in rows:
         vector = np.frombuffer(blob, dtype=np.float32)
@@ -141,11 +141,14 @@ def semantic_search(query: str, limit: int = 10, access_level=None) -> list[dict
             continue
 
         score = float(np.dot(query_vector, vector))
-        results.append({
+        previous = best_by_contract.get(contract_id)
+        if previous is not None and previous["score"] >= score:
+            continue
+        best_by_contract[contract_id] = {
             "contract_id": contract_id,
             "text": chunk_text,
             "score": score,
-        })
+        }
 
-    results.sort(key=lambda item: item["score"], reverse=True)
+    results = sorted(best_by_contract.values(), key=lambda item: (-item["score"], item["contract_id"]))
     return results[:max(1, limit)]

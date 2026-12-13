@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Профиль — DocFlow{% endblock %}
+{% block content %}
+<section class="page-heading">
+    <h1>Профиль</h1>
+    <p class="subtitle">{{ request.state.user.username }} · {{ 'Администратор' if request.state.user.role == 'admin' else 'Пользователь' }}</p>
+</section>
+<section class="card profile-card">
+    <h2>Сменить пароль</h2>
+    <p class="field-hint profile-hint">Укажите текущий пароль и придумайте новый — от 10 до 256 символов.</p>
+    {% if error %}<div class="alert error-box" role="alert">{{ error }}</div>{% endif %}
+    {% if changed %}<p class="profile-success" role="status">Пароль изменён. На остальных устройствах потребуется войти заново.</p>{% endif %}
+    <form action="/profile/password" method="post" class="details-form">
+        <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
+        <input type="text" name="username" value="{{ request.state.user.username }}" autocomplete="username" hidden>
+        <label><span>Текущий пароль</span><input name="current_password" type="password" autocomplete="current-password" maxlength="256" required></label>
+        <label><span>Новый пароль</span><input name="new_password" type="password" autocomplete="new-password" minlength="10" maxlength="256" required></label>
+        <label><span>Повторите новый пароль</span><input name="confirm_password" type="password" autocomplete="new-password" minlength="10" maxlength="256" required></label>
+        <button type="submit" class="primary-btn">Сменить пароль</button>
+    </form>
+</section>
+{% endblock %}

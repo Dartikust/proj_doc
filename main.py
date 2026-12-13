@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from db import (
+    SORT_COLUMNS,
     add_contract,
     delete_contract,
     get_all_contracts,
@@ -33,7 +34,7 @@ from db import (
     set_contract_access,
 )
 import auth
-from parser import parse_contract
+from parser import InvalidDocxError, RecognitionModelUnavailableError, parse_contract
 from document_sources import build_document_sources
 from semantic_search import (
     delete_contract_index,
@@ -153,30 +154,41 @@ async def login_page(request: Request):
 
 
 LOGIN_ATTEMPTS = defaultdict(deque)
+PASSWORD_ATTEMPTS = defaultdict(deque)
+
+
+def _record_attempt(bucket, key):
+    now = monotonic()
+    for entry in list(bucket):
+        attempts = bucket[entry]
+        while attempts and attempts[0] < now - 300:
+            attempts.popleft()
+        if not attempts:
+            del bucket[entry]
+    attempts = bucket[key]
+    if len(attempts) >= 10:
+        return False
+    attempts.append(now)
+    return True
+
+
+def _set_session_cookie(response, request, token):
+    response.set_cookie(auth.SESSION_COOKIE, token,
+        max_age=auth.SESSION_SECONDS, httponly=True, secure=request.url.scheme == "https", samesite="lax")
 
 
 async def login_response(request, user_id):
     auth.revoke_session(request.cookies.get(auth.SESSION_COOKIE))
     response = RedirectResponse("/", 303)
-    response.set_cookie(auth.SESSION_COOKIE, auth.create_session(user_id),
-        max_age=auth.SESSION_SECONDS, httponly=True, secure=request.url.scheme == "https", samesite="lax")
+    _set_session_cookie(response, request, auth.create_session(user_id))
     return response
 
 
 @app.post("/login")
 async def login(request: Request, username: str = Form(...), password: str = Form(...)):
     address = request.client.host if request.client else "unknown"
-    now = monotonic()
-    for key in list(LOGIN_ATTEMPTS):
-        attempts = LOGIN_ATTEMPTS[key]
-        while attempts and attempts[0] < now - 300:
-            attempts.popleft()
-        if not attempts:
-            del LOGIN_ATTEMPTS[key]
-    attempts = LOGIN_ATTEMPTS[address]
-    if len(attempts) >= 10:
+    if not _record_attempt(LOGIN_ATTEMPTS, address):
         return auth_page(request, error="Слишком много попыток входа. Повторите через 5 минут.", status_code=429)
-    attempts.append(now)
     user = await asyncio.to_thread(auth.authenticate, username, password)
     if not user:
         return auth_page(request, error="Неверный логин или пароль.", status_code=400)
@@ -188,6 +200,34 @@ async def logout(request: Request):
     auth.revoke_session(request.cookies.get(auth.SESSION_COOKIE))
     response = RedirectResponse("/login", 303)
     response.delete_cookie(auth.SESSION_COOKIE)
+    return response
+
+
+def profile_response(request, error="", status_code=200):
+    return templates.TemplateResponse(request=request, name="profile.html",
+        context={"error": error, "changed": request.query_params.get("changed") == "1" and not error},
+        status_code=status_code)
+
+
+@app.get("/profile", response_class=HTMLResponse)
+async def profile_page(request: Request):
+    return profile_response(request)
+
+
+@app.post("/profile/password")
+async def change_password(request: Request, current_password: str = Form(...),
+                          new_password: str = Form(...), confirm_password: str = Form(...)):
+    user_id = request.state.user["id"]
+    if not _record_attempt(PASSWORD_ATTEMPTS, user_id):
+        return profile_response(request, "Слишком много попыток. Повторите через 5 минут.", 429)
+    if new_password != confirm_password:
+        return profile_response(request, "Новый пароль и подтверждение не совпадают.", 400)
+    try:
+        token = await asyncio.to_thread(auth.change_own_password, user_id, current_password, new_password)
+    except ValueError as exc:
+        return profile_response(request, str(exc), 400)
+    response = RedirectResponse("/profile?changed=1", 303)
+    _set_session_cookie(response, request, token)
     return response
 
 
@@ -297,7 +337,7 @@ async def documents_page(
     amount_min: str = "",
     amount_max: str = "",
     status: str = "",
-    sort: str = Query("created_at"),
+    sort: str = Query("auto"),
     order: str = Query("desc"),
     page: int = Query(1, ge=1),
 ):
@@ -307,11 +347,10 @@ async def documents_page(
     date_to = date_to.strip()
     status = status.strip()
 
-    if sort not in {
-        "created_at", "date", "amount", "number", "filename",
-        "customer", "contractor",
-    }:
-        sort = "created_at"
+    if sort not in SORT_COLUMNS:
+        sort = "auto"
+    semantic_active = bool(q and mode == "semantic")
+    effective_sort = ("relevance" if semantic_active else "created_at") if sort == "auto" else sort
 
     order = "asc" if order.lower() == "asc" else "desc"
     amount_min_value = _parse_optional_float(amount_min)
@@ -331,80 +370,28 @@ async def documents_page(
 
     offset = (page - 1) * PAGE_SIZE
 
-    if q and mode == "semantic":
-        semantic_results = await asyncio.to_thread(semantic_search, q, limit=500, access_level=visible_level(request))
-        ranked_ids = list(dict.fromkeys(
-            item["contract_id"] for item in semantic_results
-        ))
-        matched_contracts = []
-
-        for contract_id in ranked_ids:
-            contract = get_contract(contract_id)
-            if not contract or (visible_level(request) and contract["access_level"] != "user"):
-                continue
-
-            contract_date = contract.get("contract_date_iso") or ""
-            if date_from and (
-                not contract_date or contract_date < date_from
-            ):
-                continue
-            if date_to and (
-                not contract_date or contract_date > date_to
-            ):
-                continue
-
-            amount_value = contract.get("amount_value")
-            if amount_min_value is not None and (
-                amount_value is None or amount_value < amount_min_value
-            ):
-                continue
-            if amount_max_value is not None and (
-                amount_value is None or amount_value > amount_max_value
-            ):
-                continue
-            if status and contract.get("status") != status:
-                continue
-
-            matched_contracts.append(contract)
-
-        sort_keys = {
-            "created_at": "created_at",
-            "date": "contract_date_iso",
-            "amount": "amount_value",
-            "number": "number",
-            "filename": "filename",
-            "customer": "customer",
-            "contractor": "contractor",
-        }
-
-        def sort_value(contract):
-            value = contract.get(sort_keys[sort])
-            if value is None:
-                return (1, "")
-            if isinstance(value, (int, float)):
-                return (0, value)
-            return (0, str(value).casefold())
-
-        matched_contracts.sort(
-            key=sort_value,
-            reverse=(order == "desc"),
+    access_level = visible_level(request)
+    contract_ids = None
+    if semantic_active:
+        semantic_results = await asyncio.to_thread(
+            semantic_search, q, limit=500, access_level=access_level,
         )
-        total = len(matched_contracts)
-        contracts = matched_contracts[offset:offset + PAGE_SIZE]
-    else:
-        contracts, total = search_contracts(
-            search=q or None,
-            date_from=date_from or None,
-            date_to=date_to or None,
-            amount_min=amount_min_value,
-            amount_max=amount_max_value,
-            status=status or None,
-            sort=sort,
-            order=order,
-            limit=PAGE_SIZE,
-            offset=offset,
-            access_level=visible_level(request),
-        )
+        contract_ids = list(dict.fromkeys(item["contract_id"] for item in semantic_results))
+
+    contracts, total = search_contracts(
+        search=(q or None) if contract_ids is None else None,
+        date_from=date_from or None,
+        date_to=date_to or None,
+        amount_min=amount_min_value,
+        amount_max=amount_max_value,
+        status=status or None,
+        sort=effective_sort,
+        order=order,
+        limit=PAGE_SIZE,
+        offset=offset,
+        access_level=access_level,
+        contract_ids=contract_ids,
+    )
 
     total_pages = max(1, ceil(total / PAGE_SIZE))
 
@@ -418,7 +405,8 @@ async def documents_page(
         return _documents_url({**filters, "page": page}, **overrides)
 
     sort_labels = {
-        "created_at": "Сначала загруженные",
+        "auto": "По релевантности" if mode == "semantic" else "По времени загрузки (по умолчанию)",
+        "created_at": "По времени загрузки",
         "date": "По дате договора",
         "amount": "По сумме",
         "number": "По номеру",
@@ -441,6 +429,7 @@ async def documents_page(
             "filters": filters,
             "options": get_filter_options(access_level=visible_level(request)),
             "sort_labels": sort_labels,
+            "effective_sort": effective_sort,
             "page": page,
             "total_pages": total_pages,
             "page_size": PAGE_SIZE,
@@ -467,8 +456,11 @@ async def upload_contract(
     logger.info("Получен запрос на загрузку: %s", original_name)
 
     if extension not in ALLOWED_EXTENSIONS:
+        error = "Можно загружать только PDF и DOCX"
+        if extension == ".doc":
+            error = "Формат .doc не поддерживается. В Word сохраните документ как .docx."
         return RedirectResponse(
-            url="/?error=Можно загружать только PDF и DOCX",
+            url="/?" + urlencode({"error": error}),
             status_code=303,
         )
 
@@ -499,6 +491,10 @@ async def upload_contract(
             {key: value for key, value in parsed.items()
              if key != "raw_text"},
         )
+    except (InvalidDocxError, RecognitionModelUnavailableError) as exc:
+        logger.warning("Ошибка обработки %s: %s", original_name, exc)
+        path.unlink(missing_ok=True)
+        return RedirectResponse("/?" + urlencode({"error": str(exc)}), status_code=303)
     except Exception:
         logger.exception("Ошибка при обработке документа %s", original_name)
         path.unlink(missing_ok=True)

@@ -5,10 +5,14 @@ import os
 import re
 from pathlib import Path
 from time import perf_counter
+from zipfile import BadZipFile
 
 import requests
 from docx import Document
+from docx.opc.exceptions import PackageNotFoundError
+from docx.text.paragraph import Paragraph
 from dotenv import load_dotenv
+from lxml.etree import XMLSyntaxError
 from pypdf import PdfReader
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
@@ -27,24 +31,35 @@ def extract_text_from_pdf(file_path: Path) -> str:
     return "\n".join(pages).strip()
 
 
+class InvalidDocxError(ValueError):
+    """Файл не удалось прочитать как документ Word."""
+
+
+class RecognitionModelUnavailableError(RuntimeError):
+    """Open WebUI не предоставляет указанную модель."""
+
+
 def extract_text_from_docx(file_path: Path) -> str:
-    """Извлекает текст из абзацев и таблиц DOCX."""
-    document = Document(str(file_path))
-    parts = []
+    """Извлекает абзацы и таблицы в порядке их появления в DOCX."""
+    try:
+        document = Document(str(file_path))
+        return "\n".join(_docx_blocks(document))
+    except (PackageNotFoundError, BadZipFile, XMLSyntaxError, KeyError, ValueError) as exc:
+        raise InvalidDocxError(
+            "Не удалось прочитать DOCX. Откройте файл в Word и сохраните его заново как .docx."
+        ) from exc
 
-    for paragraph in document.paragraphs:
-        if paragraph.text.strip():
-            parts.append(paragraph.text.strip())
 
-    for table in document.tables:
-        for row in table.rows:
-            cells = [
-                cell.text.strip().replace("\n", " ")
-                for cell in row.cells
-            ]
-            parts.append(" | ".join(cells))
-
-    return "\n".join(parts).strip()
+def _docx_blocks(container):
+    for block in container.iter_inner_content():
+        if isinstance(block, Paragraph):
+            if text := block.text.strip():
+                yield text
+            continue
+        for row in block.rows:
+            cells = [" ".join(_docx_blocks(cell)).replace("\n", " ") for cell in row.cells]
+            if any(cells):
+                yield " | ".join(cells)
 
 
 def _parse_json_response(content: str) -> dict:
@@ -78,7 +93,7 @@ def _normalize_amount(value):
 
     text = str(value).strip()
     text = text.replace("\u00a0", "").replace(" ", "")
-    text = re.sub(r"[^\d,.\-]", "", text)
+    text = re.sub(r"[^\d,.\-]", "", text.rstrip("."))
 
     if not text:
         return None
@@ -108,6 +123,7 @@ def extract_contract_fields(raw_text: str) -> dict:
     """Извлекает реквизиты через модель Qwen в Open WebUI."""
     base_url = os.environ.get("OPENWEBUI_BASE_URL", "").strip().rstrip("/")
     api_key = os.environ.get("OPENWEBUI_API_KEY", "").strip()
+    model = os.environ.get("OPENWEBUI_MODEL", "").strip() or "qwen3.8-flash-next"
 
     if not base_url:
         raise RuntimeError("Не задана переменная OPENWEBUI_BASE_URL. Укажите адрес Open WebUI в файле .env в папке проекта и перезапустите сервер.")
@@ -145,7 +161,7 @@ amount: общая сумма договора числом без валюты 
             "Content-Type": "application/json",
         },
         json={
-            "model": "Qwen3.8-27B",
+            "model": model,
             "temperature": 0,
             "messages": [
                 {"role": "system", "content": prompt},
@@ -157,6 +173,10 @@ amount: общая сумма договора числом без валюты 
         },
         timeout=180,
     )
+    if response.status_code in (400, 404) and "model not found" in response.text.lower():
+        raise RecognitionModelUnavailableError(
+            f"Модель распознавания «{model}» недоступна. Укажите доступную модель в OPENWEBUI_MODEL."
+        )
     response.raise_for_status()
     logger.info("Ответ Open WebUI: %.2f с", perf_counter() - started)
 

@@ -123,6 +123,28 @@ def list_users():
             "SELECT id, username, role, active FROM users ORDER BY username COLLATE NOCASE")]
 
 
+def change_own_password(user_id, current_password, new_password):
+    """Меняет пароль после проверки текущего; атомарно отзывает старые сессии."""
+    if not 10 <= len(new_password) <= 256:
+        raise ValueError("Новый пароль должен содержать от 10 до 256 символов.")
+    if not current_password or len(current_password) > 256:
+        raise ValueError("Текущий пароль указан неверно.")
+    if current_password == new_password:
+        raise ValueError("Новый пароль должен отличаться от текущего.")
+    encoded = hash_password(new_password)
+    token = secrets.token_urlsafe(32)
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        user = conn.execute("SELECT password_hash, active FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not user or not user["active"] or not verify_password(current_password, user["password_hash"]):
+            raise ValueError("Текущий пароль указан неверно.")
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (encoded, user_id))
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        conn.execute("INSERT INTO sessions VALUES (?, ?, ?)",
+                     (_token_hash(token), user_id, int(time.time()) + SESSION_SECONDS))
+    return token
+
+
 def update_user(user_id, role, active, password=""):
     if role not in {"admin", "user"}:
         raise ValueError("Неизвестная роль.")

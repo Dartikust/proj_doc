@@ -2,6 +2,7 @@
 import re
 import sqlite3
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -16,11 +17,36 @@ SORT_COLUMNS = {
     "contractor": "contractor",
     "filename": "filename",
 }
+TEXT_SORTS = {"number", "filename", "customer", "contractor"}
+
+
+@lru_cache(maxsize=2048)
+def _natural_key(value):
+    parts = re.split(r"([0-9]+)", value.strip().casefold())
+    key = []
+    for index, part in enumerate(parts):
+        if index % 2:
+            digits = part.lstrip("0")
+            key.append((len(digits), digits))
+        else:
+            key.append(part)
+    return tuple(key)
+
+
+def _compare_natural(left, right):
+    left, right = _natural_key(left), _natural_key(right)
+    return (left > right) - (left < right)
+
+
+def _search_text(value):
+    return " ".join(str(value or "").casefold().replace("ё", "е").split())
 
 
 def _connect():
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
+    conn.create_collation("NATURAL_TEXT", _compare_natural)
+    conn.create_function("search_text", 1, _search_text)
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
@@ -47,7 +73,7 @@ def _normalize_amount(value):
     if not text:
         return None
 
-    cleaned = re.sub(r"[^0-9,.\-]", "", text)
+    cleaned = re.sub(r"[^0-9,.\-]", "", text.rstrip("."))
     if not cleaned:
         return None
 
@@ -195,17 +221,20 @@ def _build_filters(
         params.append(access_level)
 
     if search:
-        like = f"%{search}%"
-        clauses.append("""
-            (
-                filename LIKE ? OR
-                COALESCE(number, '') LIKE ? OR
-                COALESCE(customer, '') LIKE ? OR
-                COALESCE(contractor, '') LIKE ? OR
-                COALESCE(amount, '') LIKE ?
-            )
-        """)
-        params.extend([like] * 5)
+        columns = ("filename", "number", "customer", "contractor", "amount", "contract_date")
+        matches = [f"INSTR(search_text({column}), ?) > 0" for column in columns]
+        search_value = _search_text(search)
+        params.extend([search_value] * len(columns))
+        date = _normalize_date(search_value)
+        if date:
+            matches.append("contract_date_iso = ?")
+            params.append(date)
+        if re.fullmatch(r"-?\d[\d., ]*(?:\s*(?:₽|руб\.?|рублей|рубля))?", search_value):
+            amount = _normalize_amount(search_value)
+            if amount is not None:
+                matches.append("amount_value = ?")
+                params.append(amount)
+        clauses.append("(" + " OR ".join(matches) + ")")
 
     if date_from:
         clauses.append("contract_date_iso >= ?")
@@ -254,6 +283,7 @@ def search_contracts(
     limit=25,
     offset=0,
     access_level=None,
+    contract_ids=None,
 ):
     where, params = _build_filters(
         search=search,
@@ -267,23 +297,27 @@ def search_contracts(
         access_level=access_level,
     )
 
+    if contract_ids is not None:
+        if not contract_ids:
+            return [], 0
+        placeholders = ", ".join("?" for _ in contract_ids)
+        where += (" AND " if where else " WHERE ") + f"id IN ({placeholders})"
+        params.extend(contract_ids)
+
     sort_column = SORT_COLUMNS.get(sort, "created_at")
     direction = "ASC" if order.lower() == "asc" else "DESC"
-
-    nullable_columns = {
-        "contract_date_iso", "amount_value", "number",
-        "customer", "contractor",
-    }
-
-    if sort_column in nullable_columns:
-        order_sql = (
-            f" ORDER BY ({sort_column} IS NULL) ASC, "
-            f"{sort_column} {direction}, id DESC"
-        )
-    else:
-        order_sql = f" ORDER BY {sort_column} {direction}, id DESC"
+    sort_value = sort_column
+    if sort in TEXT_SORTS:
+        sort_value = f"NULLIF(TRIM({sort_column}), '') COLLATE NATURAL_TEXT"
+    tie_direction = direction if sort_column == "created_at" else "DESC"
+    order_sql = f" ORDER BY ({sort_value} IS NULL), {sort_value} {direction}, id {tie_direction}"
 
     with _connect() as conn:
+        if sort == "relevance" and contract_ids is not None:
+            ranks = {cid: rank for rank, cid in enumerate(contract_ids)}
+            conn.create_function("result_rank", 1, ranks.get)
+            rank_direction = "ASC" if direction == "DESC" else "DESC"
+            order_sql = f" ORDER BY result_rank(id) {rank_direction}"
         total = conn.execute(
             "SELECT COUNT(*) FROM contracts" + where,
             params,

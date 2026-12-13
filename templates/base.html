@@ -9,7 +9,7 @@
     <title>{% block title %}DocFlow{% endblock %}</title>
     <link rel="preload" href="/static/fonts/plex-400.ttf" as="font" type="font/ttf" crossorigin>
     <link rel="stylesheet" href="/static/fonts/fonts.css">
-    <link rel="stylesheet" href="/static/style.css?v=13">
+    <link rel="stylesheet" href="/static/style.css?v=14">
 </head>
 <body>
 <a class="skip-link" href="#main-content">Перейти к содержимому</a>
@@ -30,6 +30,7 @@
         <div class="account-panel">
             <strong>{{ request.state.user.username }}</strong>
             <span>{{ 'Администратор' if request.state.user.role == 'admin' else 'Пользователь' }}</span>
+            <a href="/profile" class="profile-link" {% if request.url.path == '/profile' %}aria-current="page"{% endif %}>Профиль</a>
             <form action="/logout" method="post">
                 <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
                 <button type="submit" class="text-button">Выйти</button>

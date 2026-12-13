@@ -48,6 +48,12 @@ h3 { font-size: 20px; font-weight: 500; }
 .account-panel { margin-top: auto; padding: 24px 8px 0; overflow-wrap: anywhere; }
 .account-panel strong, .account-panel span { display: block; }
 .account-panel span { color: var(--muted); font-size: 13px; }
+.profile-link { display: inline-block; padding: 8px 0; margin-right: 14px; font-size: 14px; color: var(--accent); }
+.profile-link[aria-current="page"] { font-weight: 500; }
+.profile-card { max-width: 620px; padding: 32px; }
+.profile-card .profile-hint { margin: 12px 0 28px; }
+.profile-success { padding: 14px 16px; border: 1px solid var(--line); background: var(--surface-soft); font-size: 15px; }
+@media (max-width: 700px) { .profile-card { padding: 24px; } }
 .text-button { border: 0; padding: 8px 0; background: transparent; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 .auth-workspace { margin-left: 0 !important; }
 .auth-card { width: 100%; max-width: 480px; margin: 5vh auto; padding: 36px; }
